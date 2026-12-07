@@ -48,7 +48,6 @@ void write_tensors(const fs::path& path, const std::vector<TensorBuf>& bufs) {
   write_safetensors(path, views);
 }
 
-// Store the values as BF16 and hand back what the file now holds, so the oracle reads the same numbers the kernel does.
 std::vector<float> add_bf16(std::vector<TensorBuf>& out, const std::string& name, int r, int c,
                             const std::vector<float>& values) {
   require(values.size() == std::size_t(r) * std::size_t(c), "the test wrote a wrong-sized factor");
@@ -74,7 +73,6 @@ std::size_t padded(std::size_t n) { return round_up(n, std::size_t(256)); }
 
 float q(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
-// The kernel's chain, in the kernel's order: BF16 the product, BF16 the scaled product, BF16 the sum with the stored value.
 float fold_one(float stored, float delta, float scale) { return q(q(stored) + q(scale * q(delta))); }
 
 float kron_at(const std::vector<float>& w1, const std::vector<float>& w2, int r, int c) {
@@ -168,13 +166,11 @@ int main() {
     require(ref_error.find("LoKr supports :fold and :branch only.") != std::string::npos,
             "ref mode must report unsupported LoKr even when the adapter has alpha metadata");
 
-    // The scratch carries both factors at their own shape: no rank, no padding.
     const lora::Stack stack = lora::open(std::vector<lora::File>{{kron_path, 1.f}}, linears);
     require(lora::factor_bytes(stack, lora::Apply::fold, key) ==
                 padded(std::size_t(r1) * c1 * 2) + padded(std::size_t(r2) * c2 * 2),
             "factor_bytes does not count the kron factors");
 
-    // The host accessor the CPU LoRA tests read: the same two factors at their own shape, not the linear's.
     const std::vector<lora::HostFactors> host = lora::read_host(stack, lora::Apply::fold, key);
     require(host.size() == 1, "read_host does not report the kron factors");
     require(host[0].r1 == r1 && host[0].c1 == c1 && host[0].r2 == r2 && host[0].c2 == c2, "read_host lost the kron shape");
@@ -183,7 +179,6 @@ int main() {
     for (std::size_t i = 0; i < w1.size(); ++i) require(__bfloat162float(host[0].w1[i]) == w1[i], "read_host w1 differs");
     for (std::size_t i = 0; i < w2.size(); ++i) require(__bfloat162float(host[0].w2[i]) == w2[i], "read_host w2 differs");
 
-    // A weight the fold has to round against: a mix of signs and magnitudes, not zeros.
     std::vector<float> stored = factors(rows, cols, 0x5EED, 3.f);
     for (std::size_t i = 0; i < stored.size(); ++i) stored[i] += (i % 7 == 0) ? 0.5f : -0.25f;
 
@@ -192,7 +187,6 @@ int main() {
     const lora::Stack half = lora::open(std::vector<lora::File>{{kron_path, 0.5f}}, linears);
     require(worst_difference(stream, half, key, 0.5f, stored, w1, w2) == 0.f, "the kron fold at strength 0.5 differs");
 
-    // With odd r1 the gate/up boundary lands inside a w2 row block.
     std::vector<TensorBuf> fc1;
     add_bf16(fc1, std::string(diffusers_fc1) + ".lokr_w1", r1, c1, w1);
     add_bf16(fc1, std::string(diffusers_fc1) + ".lokr_w2", r2, c2, w2);
@@ -222,7 +216,6 @@ int main() {
     require(ordered.size() == 2 && ordered[0].w1 && ordered[1].rank == 1, "mixed factors lost adapter order");
     verify_branch_order(thin_path, kron_path, linears);
 
-    // A kron that does not multiply out to the linear is a load error, not a wrong render.
     std::vector<TensorBuf> wide;
     add_bf16(wide, std::string(key) + ".lokr_w1", r1, c1, factors(r1, c1, 0x10C0A7, 0.02f));
     add_bf16(wide, std::string(key) + ".lokr_w2", r2, 5, factors(r2, 5, 0x2E45, 0.02f));
@@ -232,7 +225,6 @@ int main() {
     require(shape_error.find(", the linear is 24 x 16") != std::string::npos,
             "a mis-shaped kron must name the linear, got: " + shape_error);
 
-    // Half a pair is a load error too.
     std::vector<TensorBuf> lone;
     add_bf16(lone, std::string(key) + ".lokr_w2", r2, c2, factors(r2, c2, 0x2E45, 0.02f));
     const fs::path lone_path = tmp.dir / "lone.safetensors";
